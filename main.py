@@ -33,6 +33,7 @@ TRAIL_MIN_BPS = 80.0
 HARD_STOP_BPS = 200.0
 COOLDOWN_BARS = 30           # per-symbol pause after a full exit
 MAX_SLIPPAGE_BPS = 350
+MAX_IMPACT_BPS = 60          # skip a buy whose own impact exceeds this
 WINDOW_BARS = 1440           # both windows are 1,440 one-minute bars
 NO_NEW_ENTRY_AFTER = 1350    # scored-bar index; exits still run
 # activity floor (guardrail insurance, only fires if fills are scarce)
@@ -105,6 +106,8 @@ class Bot:
         self.capital = int(state.hello["capital"]["quote_units"])
         fees = state.hello.get("fees") or {}
         self.min_notional = int(fees.get("min_notional_quote_units") or 0)
+        caps = state.hello.get("caps") or {}
+        self.max_orders = int(caps.get("max_orders_per_bar") or 16)
         self.fills = 0
 
     # -- helpers ---------------------------------------------------------------
@@ -128,6 +131,11 @@ class Bot:
     def buy_order(self, state, symbol, amount, cash_left):
         amount = min(amount, state.weight_room(symbol), cash_left)
         if amount < max(self.min_notional, 1):
+            return None, cash_left
+        # Skip buys whose own price impact would eat the edge: on a thin
+        # pool the modelled fill can cost more than the move we are chasing.
+        impact = state.impact_bps(symbol, amount)
+        if impact is not None and impact > MAX_IMPACT_BPS:
             return None, cash_left
         order = {"side": "buy", "symbol": symbol,
                  "notional_quote_units": amount,
@@ -166,7 +174,8 @@ class Bot:
                     book.peak_close = 0
                 cash_left = self._enter(state, symbol, book, close, scored,
                                         orders, cash_left)
-        return orders
+        # The harness rejects every order past the per-bar cap; trim to it.
+        return orders[: self.max_orders]
 
     def _manage(self, state, symbol, book, holding, close, orders, cash_left):
         gain = self.gain_bps(state, symbol, holding)
